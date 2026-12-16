@@ -1,0 +1,24 @@
+RewriteEngine On
+
+# 1. Blokir total akses publik ke file rahasia & folder internal
+<FilesMatch "^\.env|\.sql$|\.log$|composer\.(json|lock)$">
+    Require all denied
+</FilesMatch>
+RewriteRule ^api/(config|core|controllers)/ - [F,L]
+
+# 2. Header Keamanan Standar
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>
+
+# 3. Arahkan semua request /api/... ke backend/index.php
+RewriteCond %{REQUEST_URI} ^/api/
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^api/(.*)$ api/index.php?route=$1 [QSA,L]
+
+# 4. Arahkan semua rute halaman lain ke React SPA (index.html)
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]
