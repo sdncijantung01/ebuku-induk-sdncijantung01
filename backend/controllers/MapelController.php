@@ -143,4 +143,42 @@ class MapelController
         AuditLogger::log($pdo, $actor['id'], $actor['username'], 'DELETE_MAPEL', 'mapel', $id);
         Response::success(null, 'Mata pelajaran berhasil dihapus.');
     }
+
+    public static function reorder(PDO $pdo): void
+    {
+        $actor = Auth::requireRole(['operator']);
+        $body = Response::getJsonBody();
+        $orderedIds = $body['ordered_ids'] ?? [];
+
+        if (!is_array($orderedIds) || count($orderedIds) === 0) {
+            Response::error('Daftar urutan mapel (ordered_ids) wajib diisi.', 422);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('UPDATE mapel SET urutan = :urutan WHERE id = :id');
+            foreach (array_values($orderedIds) as $index => $rawId) {
+                $id = (int) $rawId;
+                if ($id <= 0) {
+                    continue;
+                }
+                $stmt->execute([
+                    'urutan' => $index + 1,
+                    'id'     => $id,
+                ]);
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'REORDER_MAPEL', 'mapel', null, [
+            'ordered_ids' => array_map('intval', $orderedIds),
+        ]);
+
+        Response::success(null, 'Urutan mata pelajaran berhasil diperbarui.');
+    }
 }

@@ -105,6 +105,9 @@ try {
     if ($method === 'POST' && $route === 'mapel') {
         MapelController::store($pdo);
     }
+    if ($method === 'POST' && $route === 'mapel/reorder') {
+        MapelController::reorder($pdo);
+    }
     if ($method === 'PUT' && preg_match('#^mapel/(\d+)$#', $route, $m)) {
         MapelController::update($pdo, (int) $m[1]);
     }
