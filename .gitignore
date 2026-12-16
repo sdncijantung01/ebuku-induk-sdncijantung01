@@ -1,0 +1,18 @@
+# Environment & secrets
+backend/.env
+.env
+.env.local
+
+# Dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+deploy_bundle/
+
+# Uploaded student photos (kept on server)
+uploads/
+backend/uploads/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

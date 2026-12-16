@@ -1,0 +1,701 @@
+<?php
+declare(strict_types=1);
+
+class SiswaController
+{
+    private const ALLOWED_STATUS = ['Aktif', 'Mutasi Keluar', 'Lulus'];
+    private const ALLOWED_JK = ['L', 'P'];
+
+    public static function dashboard(PDO $pdo): void
+    {
+        $user = Auth::requireRole(['operator', 'guru', 'kepsek']);
+
+        $summarySql = "
+            SELECT
+                COUNT(CASE WHEN deleted_at IS NULL AND status = 'Aktif' THEN 1 END) AS total_aktif,
+                COUNT(CASE WHEN deleted_at IS NULL AND status = 'Aktif' AND jk = 'L' THEN 1 END) AS aktif_l,
+                COUNT(CASE WHEN deleted_at IS NULL AND status = 'Aktif' AND jk = 'P' THEN 1 END) AS aktif_p,
+                COUNT(CASE WHEN deleted_at IS NULL AND status = 'Mutasi Keluar' THEN 1 END) AS total_mutasi,
+                COUNT(CASE WHEN deleted_at IS NULL AND status = 'Lulus' THEN 1 END) AS total_lulus,
+                COUNT(CASE WHEN deleted_at IS NULL THEN 1 END) AS total_semua,
+                COUNT(CASE WHEN deleted_at IS NOT NULL THEN 1 END) AS total_sampah
+            FROM siswa
+        ";
+        $stats = $pdo->query($summarySql)->fetch() ?: [];
+        foreach ($stats as $k => $v) {
+            $stats[$k] = (int) $v;
+        }
+        if ($user['role'] !== 'operator') {
+            $stats['total_sampah'] = 0;
+        }
+
+        // Sebaran per Tahun Masuk + progres kelengkapan nilai
+        $cohortSql = "
+            SELECT
+                COALESCE(NULLIF(TRIM(s.tahun_masuk), ''), 'Tidak Diketahui') AS tahun_masuk,
+                COUNT(s.id) AS total_siswa,
+                COUNT(CASE WHEN s.status = 'Aktif' THEN 1 END) AS aktif,
+                COUNT(CASE WHEN s.jk = 'L' THEN 1 END) AS laki,
+                COUNT(CASE WHEN s.jk = 'P' THEN 1 END) AS perempuan,
+                COUNT(DISTINCT ns.siswa_id) AS siswa_punya_nilai,
+                COUNT(DISTINCT CASE WHEN s.nis IS NOT NULL AND TRIM(s.nis) != '' THEN s.id END) AS siswa_punya_nis
+            FROM siswa s
+            LEFT JOIN nilai_semester ns ON ns.siswa_id = s.id
+            WHERE s.deleted_at IS NULL
+            GROUP BY COALESCE(NULLIF(TRIM(s.tahun_masuk), ''), 'Tidak Diketahui')
+            ORDER BY tahun_masuk DESC
+        ";
+        $cohorts = $pdo->query($cohortSql)->fetchAll();
+        foreach ($cohorts as &$c) {
+            $c['total_siswa'] = (int) $c['total_siswa'];
+            $c['aktif'] = (int) $c['aktif'];
+            $c['laki'] = (int) $c['laki'];
+            $c['perempuan'] = (int) $c['perempuan'];
+            $c['siswa_punya_nilai'] = (int) $c['siswa_punya_nilai'];
+            $c['siswa_punya_nis'] = (int) $c['siswa_punya_nis'];
+            $c['persen_nilai'] = $c['total_siswa'] > 0
+                ? round(($c['siswa_punya_nilai'] / $c['total_siswa']) * 100, 1)
+                : 0.0;
+        }
+
+        // Aktivitas terbaru hanya untuk operator & kepsek (sesuai RBAC)
+        $recentLogs = [];
+        if (in_array($user['role'], ['operator', 'kepsek'], true)) {
+            $recentLogs = $pdo->query(
+                'SELECT id, username, action, entity, entity_id, details, created_at
+                 FROM audit_logs
+                 ORDER BY id DESC
+                 LIMIT 8'
+            )->fetchAll();
+        }
+
+        Response::success([
+            'stats'       => $stats,
+            'cohorts'     => $cohorts,
+            'recent_logs' => $recentLogs,
+        ]);
+    }
+
+    public static function filters(PDO $pdo): void
+    {
+        Auth::requireRole(['operator', 'guru', 'kepsek']);
+
+        $years = $pdo->query(
+            "SELECT DISTINCT tahun_masuk
+             FROM siswa
+             WHERE deleted_at IS NULL AND tahun_masuk IS NOT NULL AND TRIM(tahun_masuk) != ''
+             ORDER BY tahun_masuk DESC"
+        )->fetchAll(PDO::FETCH_COLUMN);
+
+        Response::success([
+            'tahun_masuk' => array_values($years),
+        ]);
+    }
+
+    public static function index(PDO $pdo): void
+    {
+        $user = Auth::requireRole(['operator', 'guru', 'kepsek']);
+
+        $search = trim((string) ($_GET['search'] ?? ''));
+        $tahunMasuk = trim((string) ($_GET['tahun_masuk'] ?? ''));
+        $jk = trim((string) ($_GET['jk'] ?? ''));
+        $status = trim((string) ($_GET['status'] ?? ''));
+        $hasNis = trim((string) ($_GET['has_nis'] ?? ''));
+        $hasNilai = trim((string) ($_GET['has_nilai'] ?? ''));
+        $deleted = ($_GET['deleted'] ?? '0') === '1';
+
+        if ($deleted && $user['role'] !== 'operator') {
+            Response::error('Hanya Operator yang dapat mengakses Arsip Sampah.', 403);
+        }
+
+        $page = max(1, (int) ($_GET['page'] ?? 1));
+        $perPage = min(1000, max(1, (int) ($_GET['per_page'] ?? 20)));
+        $offset = ($page - 1) * $perPage;
+
+        $sortBy = (string) ($_GET['sort_by'] ?? 'nama');
+        $sortDir = strtolower((string) ($_GET['sort_dir'] ?? 'asc')) === 'desc' ? 'DESC' : 'ASC';
+
+        $where = [];
+        $params = [];
+
+        $where[] = $deleted ? 's.deleted_at IS NOT NULL' : 's.deleted_at IS NULL';
+
+        if ($search !== '') {
+            $where[] = '(s.nama LIKE :q1 OR s.nis LIKE :q2 OR s.nisn LIKE :q3 OR s.nik LIKE :q4 OR s.ayah LIKE :q5 OR s.ibu LIKE :q6)';
+            $like = '%' . $search . '%';
+            $params['q1'] = $like;
+            $params['q2'] = $like;
+            $params['q3'] = $like;
+            $params['q4'] = $like;
+            $params['q5'] = $like;
+            $params['q6'] = $like;
+        }
+
+        if ($tahunMasuk !== '') {
+            $where[] = 's.tahun_masuk = :tahun_masuk';
+            $params['tahun_masuk'] = $tahunMasuk;
+        }
+
+        if (in_array($jk, self::ALLOWED_JK, true)) {
+            $where[] = 's.jk = :jk';
+            $params['jk'] = $jk;
+        }
+
+        if (in_array($status, self::ALLOWED_STATUS, true)) {
+            $where[] = 's.status = :status';
+            $params['status'] = $status;
+        }
+
+        if ($hasNis === '1') {
+            $where[] = "(s.nis IS NOT NULL AND TRIM(s.nis) != '')";
+        } elseif ($hasNis === '0') {
+            $where[] = "(s.nis IS NULL OR TRIM(s.nis) = '')";
+        }
+
+        if ($hasNilai === '1') {
+            $where[] = 'EXISTS (SELECT 1 FROM nilai_semester ns WHERE ns.siswa_id = s.id)';
+        } elseif ($hasNilai === '0') {
+            $where[] = 'NOT EXISTS (SELECT 1 FROM nilai_semester ns WHERE ns.siswa_id = s.id)';
+        }
+
+        $whereSql = implode(' AND ', $where);
+
+        $orderSql = match ($sortBy) {
+            'nis'         => "(s.nis IS NULL OR TRIM(s.nis) = '') ASC, s.nis {$sortDir}, s.nama ASC",
+            'nisn'        => "(s.nisn IS NULL OR TRIM(s.nisn) = '') ASC, s.nisn {$sortDir}, s.nama ASC",
+            'tahun_masuk' => "s.tahun_masuk {$sortDir}, s.nama ASC",
+            'kelas'       => "s.kelas {$sortDir}, s.nama ASC",
+            'created_at'  => "s.created_at {$sortDir}",
+            'updated_at'  => "s.updated_at {$sortDir}",
+            default       => "s.nama {$sortDir}",
+        };
+
+        $countStmt = $pdo->prepare("SELECT COUNT(*) FROM siswa s WHERE {$whereSql}");
+        $countStmt->execute($params);
+        $total = (int) $countStmt->fetchColumn();
+
+        $sql = "
+            SELECT
+                s.*,
+                (SELECT COUNT(*) FROM nilai_semester ns WHERE ns.siswa_id = s.id) AS jumlah_semester
+            FROM siswa s
+            WHERE {$whereSql}
+            ORDER BY {$orderSql}
+            LIMIT :limit OFFSET :offset
+        ";
+
+        $stmt = $pdo->prepare($sql);
+        foreach ($params as $k => $v) {
+            $stmt->bindValue(':' . $k, $v);
+        }
+        $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
+        $stmt->execute();
+
+        $rows = $stmt->fetchAll();
+        foreach ($rows as &$row) {
+            $row['id'] = (int) $row['id'];
+            $row['jumlah_semester'] = (int) $row['jumlah_semester'];
+        }
+
+        Response::success([
+            'items' => $rows,
+            'meta'  => [
+                'total'       => $total,
+                'page'        => $page,
+                'per_page'    => $perPage,
+                'total_pages' => max(1, (int) ceil($total / $perPage)),
+            ],
+        ]);
+    }
+
+    public static function show(PDO $pdo, int $id): void
+    {
+        Auth::requireRole(['operator', 'guru', 'kepsek']);
+
+        $stmt = $pdo->prepare('SELECT * FROM siswa WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $id]);
+        $siswa = $stmt->fetch();
+
+        if (!$siswa) {
+            Response::error('Data siswa tidak ditemukan.', 404);
+        }
+        $siswa['id'] = (int) $siswa['id'];
+
+        $rombelStmt = $pdo->prepare(
+            'SELECT * FROM rombel_riwayat WHERE siswa_id = :id ORDER BY tahun_ajaran ASC, id ASC'
+        );
+        $rombelStmt->execute(['id' => $id]);
+        $rombel = $rombelStmt->fetchAll();
+
+        $kepsek = self::getActiveKepsek($pdo);
+
+        Response::success([
+            'siswa'          => $siswa,
+            'rombel_riwayat' => $rombel,
+            'kepsek'         => $kepsek,
+        ]);
+    }
+
+    public static function store(PDO $pdo): void
+    {
+        $actor = Auth::requireRole(['operator']);
+        $body = Response::getJsonBody();
+        $data = self::sanitizeSiswaPayload($body, true);
+
+        self::assertUniqueIdentifiers($pdo, $data['nis'], $data['nisn'], null);
+
+        $sql = "
+            INSERT INTO siswa (
+                nis, nisn, nik, nama, jk, tempat_lahir, tanggal_lahir, agama, alamat,
+                ayah, ibu, pekerjaan_ortu, telp_ortu, goldar, fisik, asal_tk,
+                tgl_masuk, tahun_masuk, kelas, status, created_at, updated_at
+            ) VALUES (
+                :nis, :nisn, :nik, :nama, :jk, :tempat_lahir, :tanggal_lahir, :agama, :alamat,
+                :ayah, :ibu, :pekerjaan_ortu, :telp_ortu, :goldar, :fisik, :asal_tk,
+                :tgl_masuk, :tahun_masuk, :kelas, :status, NOW(), NOW()
+            )
+        ";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($data);
+        $newId = (int) $pdo->lastInsertId();
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'CREATE_SISWA', 'siswa', $newId, [
+            'nama' => $data['nama'],
+            'nisn' => $data['nisn'],
+        ]);
+
+        Response::success(['id' => $newId], 'Data siswa berhasil ditambahkan.', 201);
+    }
+
+    public static function update(PDO $pdo, int $id): void
+    {
+        $actor = Auth::requireRole(['operator']);
+
+        $existing = $pdo->prepare('SELECT id FROM siswa WHERE id = :id LIMIT 1');
+        $existing->execute(['id' => $id]);
+        if (!$existing->fetch()) {
+            Response::error('Data siswa tidak ditemukan.', 404);
+        }
+
+        $body = Response::getJsonBody();
+        $data = self::sanitizeSiswaPayload($body, true);
+
+        self::assertUniqueIdentifiers($pdo, $data['nis'], $data['nisn'], $id);
+
+        $data['id'] = $id;
+        $sql = "
+            UPDATE siswa SET
+                nis = :nis,
+                nisn = :nisn,
+                nik = :nik,
+                nama = :nama,
+                jk = :jk,
+                tempat_lahir = :tempat_lahir,
+                tanggal_lahir = :tanggal_lahir,
+                agama = :agama,
+                alamat = :alamat,
+                ayah = :ayah,
+                ibu = :ibu,
+                pekerjaan_ortu = :pekerjaan_ortu,
+                telp_ortu = :telp_ortu,
+                goldar = :goldar,
+                fisik = :fisik,
+                asal_tk = :asal_tk,
+                tgl_masuk = :tgl_masuk,
+                tahun_masuk = :tahun_masuk,
+                kelas = :kelas,
+                status = :status,
+                updated_at = NOW()
+            WHERE id = :id
+        ";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($data);
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'UPDATE_SISWA', 'siswa', $id, [
+            'nama' => $data['nama'],
+            'nisn' => $data['nisn'],
+        ]);
+
+        Response::success(null, 'Data siswa berhasil diperbarui.');
+    }
+
+    public static function softDelete(PDO $pdo, int $id): void
+    {
+        $actor = Auth::requireRole(['operator']);
+
+        $stmt = $pdo->prepare('SELECT id, nama FROM siswa WHERE id = :id AND deleted_at IS NULL LIMIT 1');
+        $stmt->execute(['id' => $id]);
+        $siswa = $stmt->fetch();
+        if (!$siswa) {
+            Response::error('Data siswa tidak ditemukan atau sudah berada di Arsip Sampah.', 404);
+        }
+
+        $upd = $pdo->prepare('UPDATE siswa SET deleted_at = NOW(), updated_at = NOW() WHERE id = :id');
+        $upd->execute(['id' => $id]);
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'SOFT_DELETE_SISWA', 'siswa', $id, [
+            'nama' => $siswa['nama'],
+        ]);
+
+        Response::success(null, 'Data siswa dipindahkan ke Arsip Sampah.');
+    }
+
+    public static function restore(PDO $pdo, int $id): void
+    {
+        $actor = Auth::requireRole(['operator']);
+
+        $stmt = $pdo->prepare('SELECT id, nama FROM siswa WHERE id = :id AND deleted_at IS NOT NULL LIMIT 1');
+        $stmt->execute(['id' => $id]);
+        $siswa = $stmt->fetch();
+        if (!$siswa) {
+            Response::error('Data siswa tidak ditemukan di Arsip Sampah.', 404);
+        }
+
+        $upd = $pdo->prepare('UPDATE siswa SET deleted_at = NULL, updated_at = NOW() WHERE id = :id');
+        $upd->execute(['id' => $id]);
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'RESTORE_SISWA', 'siswa', $id, [
+            'nama' => $siswa['nama'],
+        ]);
+
+        Response::success(null, 'Data siswa berhasil dipulihkan.');
+    }
+
+    public static function permanentDelete(PDO $pdo, int $id): void
+    {
+        $actor = Auth::requireRole(['operator']);
+
+        $stmt = $pdo->prepare('SELECT id, nama, foto_url, deleted_at FROM siswa WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $id]);
+        $siswa = $stmt->fetch();
+        if (!$siswa) {
+            Response::error('Data siswa tidak ditemukan.', 404);
+        }
+        if ($siswa['deleted_at'] === null) {
+            Response::error('Hapus permanen hanya diperbolehkan untuk data yang sudah berada di Arsip Sampah.', 400);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'DELETE nd FROM nilai_detail nd
+                 INNER JOIN nilai_semester ns ON ns.id = nd.nilai_semester_id
+                 WHERE ns.siswa_id = :id'
+            )->execute(['id' => $id]);
+            $pdo->prepare('DELETE FROM nilai_semester WHERE siswa_id = :id')->execute(['id' => $id]);
+            $pdo->prepare('DELETE FROM rombel_riwayat WHERE siswa_id = :id')->execute(['id' => $id]);
+            $pdo->prepare('DELETE FROM siswa WHERE id = :id')->execute(['id' => $id]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+
+        if (!empty($siswa['foto_url'])) {
+            self::deleteLocalFoto((string) $siswa['foto_url']);
+        }
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'PERMANENT_DELETE_SISWA', 'siswa', $id, [
+            'nama' => $siswa['nama'],
+        ]);
+
+        Response::success(null, 'Data siswa berhasil dihapus secara permanen.');
+    }
+
+    public static function uploadFoto(PDO $pdo, int $id): void
+    {
+        $actor = Auth::requireRole(['operator']);
+
+        $stmt = $pdo->prepare('SELECT id, nama, foto_url FROM siswa WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $id]);
+        $siswa = $stmt->fetch();
+        if (!$siswa) {
+            Response::error('Data siswa tidak ditemukan.', 404);
+        }
+
+        if (empty($_FILES['foto']) || !is_array($_FILES['foto'])) {
+            Response::error('File foto tidak ditemukan.', 422);
+        }
+
+        $file = $_FILES['foto'];
+        if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            Response::error('Gagal mengunggah file foto.', 400);
+        }
+
+        $maxSize = 512 * 1024; // 512 KB (browser sudah kompres ke WebP < 150 KB)
+        if ((int) $file['size'] > $maxSize) {
+            Response::error('Ukuran file foto maksimal 512 KB.', 422);
+        }
+
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo->file((string) $file['tmp_name']);
+        $extMap = [
+            'image/webp' => 'webp',
+            'image/jpeg' => 'jpg',
+            'image/png'  => 'png',
+        ];
+        if (!isset($extMap[$mime])) {
+            Response::error('Format foto harus WebP, JPG, atau PNG.', 422);
+        }
+
+        $uploadDir = self::getUploadDir();
+        if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+            Response::error('Gagal menyiapkan direktori penyimpanan foto.', 500);
+        }
+
+        $filename = sprintf('siswa_%d_%s.%s', $id, bin2hex(random_bytes(6)), $extMap[$mime]);
+        $destPath = $uploadDir . DIRECTORY_SEPARATOR . $filename;
+
+        if (!move_uploaded_file((string) $file['tmp_name'], $destPath)) {
+            Response::error('Gagal menyimpan file foto di server.', 500);
+        }
+
+        $publicUrl = '/uploads/foto_siswa/' . $filename;
+        $upd = $pdo->prepare('UPDATE siswa SET foto_url = :foto_url, updated_at = NOW() WHERE id = :id');
+        $upd->execute(['foto_url' => $publicUrl, 'id' => $id]);
+
+        if (!empty($siswa['foto_url'])) {
+            self::deleteLocalFoto((string) $siswa['foto_url']);
+        }
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'UPLOAD_FOTO_SISWA', 'siswa', $id, [
+            'nama'     => $siswa['nama'],
+            'foto_url' => $publicUrl,
+        ]);
+
+        Response::success(['foto_url' => $publicUrl], 'Pasfoto siswa berhasil diunggah.');
+    }
+
+    public static function importBulk(PDO $pdo): void
+    {
+        $actor = Auth::requireRole(['operator']);
+        $body = Response::getJsonBody();
+        $rows = $body['rows'] ?? [];
+        $mode = ($body['mode'] ?? 'skip_duplicate') === 'update_duplicate' ? 'update_duplicate' : 'skip_duplicate';
+
+        if (!is_array($rows) || count($rows) === 0) {
+            Response::error('Tidak ada data baris untuk diimpor.', 422);
+        }
+        if (count($rows) > 2000) {
+            Response::error('Maksimal 2000 baris per sekali impor.', 422);
+        }
+
+        $inserted = 0;
+        $updated = 0;
+        $skipped = 0;
+        $errors = [];
+
+        $findByNisn = $pdo->prepare('SELECT id FROM siswa WHERE nisn = :nisn AND deleted_at IS NULL LIMIT 1');
+        $insertStmt = $pdo->prepare("
+            INSERT INTO siswa (
+                nis, nisn, nik, nama, jk, tempat_lahir, tanggal_lahir, agama, alamat,
+                ayah, ibu, pekerjaan_ortu, telp_ortu, goldar, fisik, asal_tk,
+                tgl_masuk, tahun_masuk, kelas, status, created_at, updated_at
+            ) VALUES (
+                :nis, :nisn, :nik, :nama, :jk, :tempat_lahir, :tanggal_lahir, :agama, :alamat,
+                :ayah, :ibu, :pekerjaan_ortu, :telp_ortu, :goldar, :fisik, :asal_tk,
+                :tgl_masuk, :tahun_masuk, :kelas, :status, NOW(), NOW()
+            )
+        ");
+        $updateStmt = $pdo->prepare("
+            UPDATE siswa SET
+                nis = COALESCE(:nis, nis),
+                nik = COALESCE(:nik, nik),
+                nama = :nama,
+                jk = :jk,
+                tempat_lahir = COALESCE(:tempat_lahir, tempat_lahir),
+                tanggal_lahir = COALESCE(:tanggal_lahir, tanggal_lahir),
+                agama = COALESCE(:agama, agama),
+                alamat = COALESCE(:alamat, alamat),
+                ayah = COALESCE(:ayah, ayah),
+                ibu = COALESCE(:ibu, ibu),
+                pekerjaan_ortu = COALESCE(:pekerjaan_ortu, pekerjaan_ortu),
+                telp_ortu = COALESCE(:telp_ortu, telp_ortu),
+                goldar = COALESCE(:goldar, goldar),
+                fisik = COALESCE(:fisik, fisik),
+                asal_tk = COALESCE(:asal_tk, asal_tk),
+                tgl_masuk = COALESCE(:tgl_masuk, tgl_masuk),
+                tahun_masuk = COALESCE(:tahun_masuk, tahun_masuk),
+                kelas = COALESCE(:kelas, kelas),
+                status = :status,
+                updated_at = NOW()
+            WHERE id = :id
+        ");
+
+        $pdo->beginTransaction();
+        try {
+            foreach ($rows as $idx => $rawRow) {
+                if (!is_array($rawRow)) {
+                    $skipped++;
+                    continue;
+                }
+                $clean = self::sanitizeSiswaPayload($rawRow, false);
+                if ($clean['nama'] === '') {
+                    $errors[] = 'Baris ' . ($idx + 1) . ': Nama siswa kosong.';
+                    $skipped++;
+                    continue;
+                }
+
+                $existingId = null;
+                if ($clean['nisn'] !== null && $clean['nisn'] !== '') {
+                    $findByNisn->execute(['nisn' => $clean['nisn']]);
+                    $found = $findByNisn->fetch();
+                    if ($found) {
+                        $existingId = (int) $found['id'];
+                    }
+                }
+
+                if ($existingId !== null) {
+                    if ($mode === 'skip_duplicate') {
+                        $skipped++;
+                        continue;
+                    }
+                    $updateParams = $clean;
+                    unset($updateParams['nisn']);
+                    $updateParams['id'] = $existingId;
+                    $updateStmt->execute($updateParams);
+                    $updated++;
+                } else {
+                    $insertStmt->execute($clean);
+                    $inserted++;
+                }
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+
+        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'IMPORT_SISWA', 'siswa', null, [
+            'inserted' => $inserted,
+            'updated'  => $updated,
+            'skipped'  => $skipped,
+            'mode'     => $mode,
+        ]);
+
+        Response::success([
+            'inserted' => $inserted,
+            'updated'  => $updated,
+            'skipped'  => $skipped,
+            'errors'   => $errors,
+        ], "Impor selesai: {$inserted} ditambah, {$updated} diperbarui, {$skipped} dilewati.");
+    }
+
+    public static function getActiveKepsek(PDO $pdo): ?array
+    {
+        $stmt = $pdo->query(
+            "SELECT nama_lengkap, nip FROM users WHERE role = 'kepsek' AND is_active = 1 ORDER BY id DESC LIMIT 1"
+        );
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    private static function sanitizeSiswaPayload(array $input, bool $requireNama = true): array
+    {
+        $nama = trim((string) ($input['nama'] ?? ''));
+        if ($requireNama && $nama === '') {
+            Response::error('Nama lengkap siswa wajib diisi.', 422);
+        }
+
+        $jkRaw = strtoupper(trim((string) ($input['jk'] ?? 'L')));
+        $jk = in_array($jkRaw, self::ALLOWED_JK, true) ? $jkRaw : 'L';
+
+        $statusRaw = trim((string) ($input['status'] ?? 'Aktif'));
+        $status = in_array($statusRaw, self::ALLOWED_STATUS, true) ? $statusRaw : 'Aktif';
+
+        $nullable = static function (mixed $val): ?string {
+            $s = trim((string) ($val ?? ''));
+            return $s === '' ? null : $s;
+        };
+
+        $dateOrNull = static function (mixed $val): ?string {
+            $s = trim((string) ($val ?? ''));
+            if ($s === '') {
+                return null;
+            }
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $s)) {
+                return $s;
+            }
+            $ts = strtotime($s);
+            return $ts !== false ? date('Y-m-d', $ts) : null;
+        };
+
+        return [
+            'nis'            => $nullable($input['nis'] ?? null),
+            'nisn'           => $nullable($input['nisn'] ?? null),
+            'nik'            => $nullable($input['nik'] ?? null),
+            'nama'           => $nama,
+            'jk'             => $jk,
+            'tempat_lahir'   => $nullable($input['tempat_lahir'] ?? null),
+            'tanggal_lahir'  => $dateOrNull($input['tanggal_lahir'] ?? null),
+            'agama'          => $nullable($input['agama'] ?? null),
+            'alamat'         => $nullable($input['alamat'] ?? null),
+            'ayah'           => $nullable($input['ayah'] ?? null),
+            'ibu'            => $nullable($input['ibu'] ?? null),
+            'pekerjaan_ortu' => $nullable($input['pekerjaan_ortu'] ?? null),
+            'telp_ortu'      => $nullable($input['telp_ortu'] ?? null),
+            'goldar'         => $nullable($input['goldar'] ?? null),
+            'fisik'          => $nullable($input['fisik'] ?? null),
+            'asal_tk'        => $nullable($input['asal_tk'] ?? null),
+            'tgl_masuk'      => $dateOrNull($input['tgl_masuk'] ?? null),
+            'tahun_masuk'    => $nullable($input['tahun_masuk'] ?? null),
+            'kelas'          => $nullable($input['kelas'] ?? null),
+            'status'         => $status,
+        ];
+    }
+
+    private static function assertUniqueIdentifiers(PDO $pdo, ?string $nis, ?string $nisn, ?int $excludeId): void
+    {
+        if ($nis !== null) {
+            $sql = 'SELECT id, nama FROM siswa WHERE nis = :nis AND deleted_at IS NULL';
+            $params = ['nis' => $nis];
+            if ($excludeId !== null) {
+                $sql .= ' AND id != :id';
+                $params['id'] = $excludeId;
+            }
+            $stmt = $pdo->prepare($sql . ' LIMIT 1');
+            $stmt->execute($params);
+            if ($row = $stmt->fetch()) {
+                Response::error("NIS '{$nis}' sudah terdaftar pada siswa {$row['nama']}.", 409);
+            }
+        }
+
+        if ($nisn !== null) {
+            $sql = 'SELECT id, nama FROM siswa WHERE nisn = :nisn AND deleted_at IS NULL';
+            $params = ['nisn' => $nisn];
+            if ($excludeId !== null) {
+                $sql .= ' AND id != :id';
+                $params['id'] = $excludeId;
+            }
+            $stmt = $pdo->prepare($sql . ' LIMIT 1');
+            $stmt->execute($params);
+            if ($row = $stmt->fetch()) {
+                Response::error("NISN '{$nisn}' sudah terdaftar pada siswa {$row['nama']}.", 409);
+            }
+        }
+    }
+
+    private static function getUploadDir(): string
+    {
+        $configured = (string) env('UPLOAD_DIR', '../uploads/foto_siswa');
+        if (str_starts_with($configured, '/') || preg_match('/^[A-Za-z]:\\\\/', $configured)) {
+            return rtrim($configured, '/\\');
+        }
+        return dirname(__DIR__) . DIRECTORY_SEPARATOR . ltrim($configured, './\\');
+    }
+
+    private static function deleteLocalFoto(string $fotoUrl): void
+    {
+        $basename = basename($fotoUrl);
+        if ($basename === '' || str_contains($basename, '..')) {
+            return;
+        }
+        $path = self::getUploadDir() . DIRECTORY_SEPARATOR . $basename;
+        if (is_file($path)) {
+            @unlink($path);
+        }
+    }
+}
