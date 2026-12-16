@@ -119,6 +119,12 @@ try {
     if ($method === 'POST' && $route === 'nilai/grid-row') {
         NilaiController::saveGridRow($pdo);
     }
+    if ($method === 'GET' && $route === 'nilai/template-data') {
+        NilaiController::templateData($pdo);
+    }
+    if ($method === 'POST' && $route === 'nilai/import') {
+        NilaiController::importBulk($pdo);
+    }
     if ($method === 'GET' && $route === 'nilai/export') {
         NilaiController::exportAll($pdo);
     }
