@@ -22,7 +22,7 @@ jobs:
       - name: 3. Install & Build Frontend (React + Vite)
         working-directory: ./frontend
         run: |
-          npm ci
+          npm install
           npm run build
 
       - name: 4. Gabungkan Paket Produksi (Frontend + PHP API + .htaccess)
