@@ -65,7 +65,7 @@ export function DashboardPage() {
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-brand-200/60 bg-gradient-to-r from-brand-600 to-brand-700 p-6 text-white shadow-md sm:flex-row sm:items-center">
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-brand-500/20 bg-gradient-to-r from-brand-700 via-brand-600 to-sky-600 p-6 text-white shadow-lg shadow-brand-600/15 sm:flex-row sm:items-center">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-brand-100">
             SDN Cijantung 01 Jakarta Timur
@@ -90,7 +90,7 @@ export function DashboardPage() {
 
       {/* KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
+        <Card className="border-t-4 border-t-brand-500 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
           <CardContent className="flex items-start justify-between p-5">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -103,7 +103,7 @@ export function DashboardPage() {
                 <span className="rounded bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
                   L: {stats?.aktif_l ?? 0}
                 </span>
-                <span className="rounded bg-pink-50 px-1.5 py-0.5 font-semibold text-pink-700 dark:bg-pink-950/60 dark:text-pink-300">
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
                   P: {stats?.aktif_p ?? 0}
                 </span>
               </div>
@@ -114,7 +114,7 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="border-t-4 border-t-emerald-500 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
           <CardContent className="flex items-start justify-between p-5">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -124,8 +124,8 @@ export function DashboardPage() {
                 {(stats?.total_lulus ?? 0) + (stats?.total_mutasi ?? 0)}
               </p>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Lulus: <strong>{stats?.total_lulus ?? 0}</strong> &bull; Mutasi:{' '}
-                <strong>{stats?.total_mutasi ?? 0}</strong>
+                Lulus: <strong className="text-emerald-700 dark:text-emerald-400">{stats?.total_lulus ?? 0}</strong> &bull; Mutasi:{' '}
+                <strong className="text-amber-700 dark:text-amber-400">{stats?.total_mutasi ?? 0}</strong>
               </p>
             </div>
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
@@ -134,7 +134,7 @@ export function DashboardPage() {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="border-t-4 border-t-sky-500 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
           <CardContent className="flex items-start justify-between p-5">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -144,16 +144,16 @@ export function DashboardPage() {
                 {stats?.total_semua ?? 0}
               </p>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Tercatat dalam {cohorts.length} angkatan
+                Tercatat dalam <strong className="text-sky-700 dark:text-sky-400">{cohorts.length}</strong> angkatan
               </p>
             </div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-50 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400">
               <Users className="h-5 w-5" />
             </div>
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="border-t-4 border-t-amber-500 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md">
           <CardContent className="flex items-start justify-between p-5">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -235,7 +235,7 @@ export function DashboardPage() {
                             title={`Laki-laki: ${c.laki}`}
                           />
                           <div
-                            className="h-full bg-pink-500"
+                            className="h-full bg-rose-500"
                             style={{ width: `${100 - lPct}%` }}
                             title={`Perempuan: ${c.perempuan}`}
                           />

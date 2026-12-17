@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Edit, Trash2, Shield } from 'lucide-react';
+import { Plus, Edit, Trash2, Shield, Eye, EyeOff } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
@@ -19,6 +19,9 @@ export function UsersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<User | null>(null);
   const [saving, setSaving] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Record<number, boolean>>({});
+  const [sessionPasswords, setSessionPasswords] = useState<Record<number, string>>({});
+  const [showModalPwd, setShowModalPwd] = useState(false);
 
   const [form, setForm] = useState({
     username: '',
@@ -55,6 +58,7 @@ export function UsersPage() {
       role: 'guru',
       is_active: true,
     });
+    setShowModalPwd(false);
     setModalOpen(true);
   };
 
@@ -68,6 +72,7 @@ export function UsersPage() {
       role: u.role,
       is_active: u.is_active ?? true,
     });
+    setShowModalPwd(false);
     setModalOpen(true);
   };
 
@@ -83,9 +88,15 @@ export function UsersPage() {
           is_active: form.is_active,
           ...(form.password ? { password: form.password } : {}),
         });
+        if (form.password) {
+          setSessionPasswords((prev) => ({ ...prev, [editing.id]: form.password }));
+        }
         toast.success('Akun pengguna berhasil diperbarui.');
       } else {
-        await api.post('/users', form);
+        const res = await api.post<{ id: number }>('/users', form);
+        if (res?.id && form.password) {
+          setSessionPasswords((prev) => ({ ...prev, [res.id]: form.password }));
+        }
         toast.success('Akun pengguna baru berhasil dibuat.');
       }
       setModalOpen(false);
@@ -95,6 +106,10 @@ export function UsersPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const toggleRevealPassword = (id: number) => {
+    setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const handleDelete = async (u: User) => {
@@ -135,6 +150,7 @@ export function UsersPage() {
             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
               <tr>
                 <th className="px-4 py-3.5">Username</th>
+                <th className="px-4 py-3.5">Password</th>
                 <th className="px-4 py-3.5">Nama Lengkap</th>
                 <th className="px-4 py-3.5">NIP</th>
                 <th className="px-4 py-3.5">Role</th>
@@ -146,16 +162,36 @@ export function UsersPage() {
               {loading ? (
                 Array.from({ length: 4 }).map((_, i) => (
                   <tr key={i}>
-                    <td colSpan={6} className="px-4 py-3">
+                    <td colSpan={7} className="px-4 py-3">
                       <Skeleton className="h-8 w-full" />
                     </td>
                   </tr>
                 ))
               ) : (
-                items.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                items.map((u) => {
+                  const isRevealed = Boolean(revealedIds[u.id]);
+                  const knownPwd = sessionPasswords[u.id];
+                  return (
+                  <tr key={u.id} className="transition-colors hover:bg-brand-50/40 dark:hover:bg-brand-950/20">
                     <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-900 dark:text-white">
                       {u.username}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs text-slate-600 dark:text-slate-300">
+                          {isRevealed
+                            ? knownPwd || 'Terenkripsi (bcrypt)'
+                            : '••••••••'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => toggleRevealPassword(u.id)}
+                          title={isRevealed ? 'Sembunyikan password' : 'Lihat password'}
+                          className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-brand-600 dark:hover:bg-slate-800 dark:hover:text-brand-400"
+                        >
+                          {isRevealed ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-white">
                       {u.nama_lengkap}
@@ -186,7 +222,8 @@ export function UsersPage() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -256,14 +293,24 @@ export function UsersPage() {
             <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
               {editing ? 'Reset Password (kosongkan jika tidak diubah)' : 'Password (min. 6 karakter)'}
             </label>
-            <Input
-              type="password"
-              required={!editing}
-              minLength={editing ? 0 : 6}
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              placeholder={editing ? 'Biarkan kosong jika tetap' : 'Minimal 6 karakter'}
-            />
+            <div className="relative">
+              <Input
+                type={showModalPwd ? 'text' : 'password'}
+                required={!editing}
+                minLength={editing ? 0 : 6}
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                placeholder={editing ? 'Biarkan kosong jika tetap' : 'Minimal 6 karakter'}
+                className="pr-10"
+              />
+              <button
+                type="button"
+                onClick={() => setShowModalPwd((v) => !v)}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                {showModalPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">

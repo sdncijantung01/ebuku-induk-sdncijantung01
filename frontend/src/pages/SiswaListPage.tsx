@@ -357,7 +357,7 @@ export function SiswaListPage() {
                 </tr>
               ) : (
                 items.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                  <tr key={s.id} className="transition-colors hover:bg-brand-50/40 dark:hover:bg-brand-950/20">
                     <td className="whitespace-nowrap px-4 py-3">
                       <p className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
                         {s.nis || <span className="text-slate-400">Belum ada NIS</span>}
