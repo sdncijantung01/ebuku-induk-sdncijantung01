@@ -85,6 +85,13 @@ export function ExcelPage() {
   const [parsedRows, setParsedRows] = useState<ParsedRow[]>([]);
   const [duplicateMode, setDuplicateMode] = useState<'skip_duplicate' | 'update_duplicate'>('skip_duplicate');
   const [importing, setImporting] = useState(false);
+  const [biodataImportSummary, setBiodataImportSummary] = useState<{
+    inserted: number;
+    updated: number;
+    skipped: number;
+    failed?: number;
+    errors?: string[];
+  } | null>(null);
 
   // Export state
   const [exportTahun, setExportTahun] = useState('');
@@ -187,6 +194,7 @@ export function ExcelPage() {
         };
       });
 
+      setBiodataImportSummary(null);
       setParsedRows(mapped);
       toast.info(`${mapped.length} baris dibaca. Periksa pratinjau sebelum menyimpan.`);
     } catch {
@@ -197,14 +205,25 @@ export function ExcelPage() {
   const handleCommitImport = async () => {
     if (parsedRows.length === 0) return;
     setImporting(true);
+    setBiodataImportSummary(null);
     try {
-      const res = await api.post<{ inserted: number; updated: number; skipped: number }>(
-        '/siswa/import',
-        { rows: parsedRows, mode: duplicateMode }
-      );
-      toast.success(
-        `Impor selesai: ${res.inserted} ditambah, ${res.updated} diperbarui, ${res.skipped} dilewati.`
-      );
+      const res = await api.post<{
+        inserted: number;
+        updated: number;
+        skipped: number;
+        failed?: number;
+        errors?: string[];
+      }>('/siswa/import', { rows: parsedRows, mode: duplicateMode });
+      setBiodataImportSummary(res);
+      if ((res.failed || 0) > 0 || (res.errors && res.errors.length > 0)) {
+        toast.warning(
+          `Impor selesai dengan catatan: ${res.inserted} ditambah, ${res.updated} diperbarui, ${res.failed || 0} gagal.`
+        );
+      } else {
+        toast.success(
+          `Impor selesai: ${res.inserted} ditambah, ${res.updated} diperbarui, ${res.skipped} dilewati.`
+        );
+      }
       setParsedRows([]);
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : 'Gagal mengimpor data.');
@@ -404,6 +423,39 @@ export function ExcelPage() {
                 />
               </label>
             </div>
+
+            {biodataImportSummary && (
+              <div
+                className={cn(
+                  'rounded-xl border p-4 text-sm',
+                  (biodataImportSummary.errors?.length || 0) > 0
+                    ? 'border-amber-200 bg-amber-50/80 dark:border-amber-900/60 dark:bg-amber-950/30'
+                    : 'border-emerald-200 bg-emerald-50/80 dark:border-emerald-900/60 dark:bg-emerald-950/30'
+                )}
+              >
+                <p className="font-bold text-slate-900 dark:text-white">
+                  Hasil Impor Biodata Siswa:
+                </p>
+                <p className="mt-1 text-slate-700 dark:text-slate-200">
+                  Ditambah: <strong>{biodataImportSummary.inserted}</strong> &bull; Diperbarui:{' '}
+                  <strong>{biodataImportSummary.updated}</strong> &bull; Dilewati:{' '}
+                  <strong>{biodataImportSummary.skipped}</strong> &bull; Gagal:{' '}
+                  <strong>{biodataImportSummary.failed || 0}</strong>
+                </p>
+                {biodataImportSummary.errors && biodataImportSummary.errors.length > 0 && (
+                  <div className="mt-3 max-h-48 overflow-y-auto rounded-lg border border-rose-200 bg-white/80 p-3 dark:border-rose-900/50 dark:bg-slate-900/70">
+                    <p className="mb-1 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                      Detail Baris Bermasalah ({biodataImportSummary.errors.length}):
+                    </p>
+                    <ul className="list-disc space-y-0.5 pl-4 text-xs text-rose-700 dark:text-rose-300">
+                      {biodataImportSummary.errors.map((errMsg, idx) => (
+                        <li key={idx}>{errMsg}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
 
             {parsedRows.length > 0 && (
               <div className="space-y-4">

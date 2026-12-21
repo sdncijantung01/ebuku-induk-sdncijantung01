@@ -471,6 +471,7 @@ class SiswaController
 
     public static function importBulk(PDO $pdo): void
     {
+        @set_time_limit(120);
         $actor = Auth::requireRole(['operator']);
         $body = Response::getJsonBody();
         $rows = $body['rows'] ?? [];
@@ -486,9 +487,11 @@ class SiswaController
         $inserted = 0;
         $updated = 0;
         $skipped = 0;
+        $failed = 0;
         $errors = [];
 
-        $findByNisn = $pdo->prepare('SELECT id FROM siswa WHERE nisn = :nisn AND deleted_at IS NULL LIMIT 1');
+        // Cek NISN tanpa filter deleted_at IS NULL agar data di Arsip Sampah tidak memicu duplicate key error
+        $findByNisn = $pdo->prepare('SELECT id, deleted_at FROM siswa WHERE nisn = :nisn LIMIT 1');
         $insertStmt = $pdo->prepare("
             INSERT INTO siswa (
                 nis, nisn, nik, nama, jk, tempat_lahir, tanggal_lahir, agama, alamat,
@@ -521,6 +524,7 @@ class SiswaController
                 tahun_masuk = COALESCE(:tahun_masuk, tahun_masuk),
                 kelas = COALESCE(:kelas, kelas),
                 status = :status,
+                deleted_at = NULL,
                 updated_at = NOW()
             WHERE id = :id
         ");
@@ -528,60 +532,85 @@ class SiswaController
         $pdo->beginTransaction();
         try {
             foreach ($rows as $idx => $rawRow) {
+                $rowNum = $idx + 1;
                 if (!is_array($rawRow)) {
                     $skipped++;
                     continue;
                 }
-                $clean = self::sanitizeSiswaPayload($rawRow, false);
-                if ($clean['nama'] === '') {
-                    $errors[] = 'Baris ' . ($idx + 1) . ': Nama siswa kosong.';
-                    $skipped++;
-                    continue;
-                }
 
-                $existingId = null;
-                if ($clean['nisn'] !== null && $clean['nisn'] !== '') {
-                    $findByNisn->execute(['nisn' => $clean['nisn']]);
-                    $found = $findByNisn->fetch();
-                    if ($found) {
-                        $existingId = (int) $found['id'];
-                    }
-                }
-
-                if ($existingId !== null) {
-                    if ($mode === 'skip_duplicate') {
+                try {
+                    $clean = self::sanitizeSiswaPayload($rawRow, false);
+                    if ($clean['nama'] === '') {
+                        $errors[] = "Baris {$rowNum}: Nama siswa kosong.";
                         $skipped++;
                         continue;
                     }
-                    $updateParams = $clean;
-                    unset($updateParams['nisn']);
-                    $updateParams['id'] = $existingId;
-                    $updateStmt->execute($updateParams);
-                    $updated++;
-                } else {
-                    $insertStmt->execute($clean);
-                    $inserted++;
+
+                    // Jika NISN kosong, buat ID sementara yang konsisten agar tidak melanggar UNIQUE key
+                    if ($clean['nisn'] === null || $clean['nisn'] === '') {
+                        if ($clean['nik'] !== null && $clean['nik'] !== '') {
+                            $clean['nisn'] = 'NIK-' . substr($clean['nik'], 0, 26);
+                        } elseif ($clean['nis'] !== null && $clean['nis'] !== '') {
+                            $clean['nisn'] = 'NIS-' . substr($clean['nis'], 0, 26);
+                        } else {
+                            $seed = $clean['nama'] . '|' . ($clean['tanggal_lahir'] ?? '') . '|' . $rowNum;
+                            $clean['nisn'] = 'TMP-' . substr(md5($seed), 0, 20);
+                        }
+                    }
+
+                    $findByNisn->execute(['nisn' => $clean['nisn']]);
+                    $found = $findByNisn->fetch();
+
+                    if ($found) {
+                        if ($mode === 'skip_duplicate') {
+                            $skipped++;
+                            continue;
+                        }
+                        $updateParams = $clean;
+                        unset($updateParams['nisn']);
+                        $updateParams['id'] = (int) $found['id'];
+                        $updateStmt->execute($updateParams);
+                        $updated++;
+                    } else {
+                        $insertStmt->execute($clean);
+                        $inserted++;
+                    }
+                } catch (Throwable $rowEx) {
+                    $failed++;
+                    $namaLabel = trim((string) ($rawRow['nama'] ?? 'Tanpa Nama'));
+                    $errors[] = "Baris {$rowNum} ({$namaLabel}): " . $rowEx->getMessage();
                 }
             }
-            $pdo->commit();
+
+            if ($pdo->inTransaction()) {
+                $pdo->commit();
+            }
         } catch (Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
 
-        AuditLogger::log($pdo, $actor['id'], $actor['username'], 'IMPORT_SISWA', 'siswa', null, [
-            'inserted' => $inserted,
-            'updated'  => $updated,
-            'skipped'  => $skipped,
-            'mode'     => $mode,
-        ]);
+        try {
+            AuditLogger::log($pdo, $actor['id'], $actor['username'], 'IMPORT_SISWA', 'siswa', null, [
+                'inserted' => $inserted,
+                'updated'  => $updated,
+                'skipped'  => $skipped,
+                'failed'   => $failed,
+                'mode'     => $mode,
+            ]);
+        } catch (Throwable) {
+            // Abaikan error logging agar tidak mengganggu respons impor
+        }
 
         Response::success([
             'inserted' => $inserted,
             'updated'  => $updated,
             'skipped'  => $skipped,
+            'failed'   => $failed,
             'errors'   => $errors,
-        ], "Impor selesai: {$inserted} ditambah, {$updated} diperbarui, {$skipped} dilewati.");
+        ], "Impor selesai: {$inserted} ditambah, {$updated} diperbarui, {$skipped} dilewati" . ($failed > 0 ? ", {$failed} gagal." : '.'));
     }
 
     public static function getActiveKepsek(PDO $pdo): ?array
@@ -606,43 +635,77 @@ class SiswaController
         $statusRaw = trim((string) ($input['status'] ?? 'Aktif'));
         $status = in_array($statusRaw, self::ALLOWED_STATUS, true) ? $statusRaw : 'Aktif';
 
-        $nullable = static function (mixed $val): ?string {
+        $nullable = static function (mixed $val, ?int $maxLen = null): ?string {
             $s = trim((string) ($val ?? ''));
-            return $s === '' ? null : $s;
+            if ($s === '' || $s === '-') {
+                return null;
+            }
+            if ($maxLen !== null) {
+                $s = function_exists('mb_substr') ? mb_substr($s, 0, $maxLen, 'UTF-8') : substr($s, 0, $maxLen);
+            }
+            return $s;
         };
 
         $dateOrNull = static function (mixed $val): ?string {
-            $s = trim((string) ($val ?? ''));
-            if ($s === '') {
+            if ($val === null || $val === '') {
                 return null;
             }
-            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $s)) {
-                return $s;
+            // Dukungan angka serial Excel
+            if (is_numeric($val) && (float) $val > 10000 && (float) $val < 100000) {
+                try {
+                    $days = (int) floor((float) $val);
+                    $dt = (new DateTimeImmutable('1899-12-30'))->modify("+{$days} days");
+                    return $dt->format('Y-m-d');
+                } catch (Throwable) {
+                    return null;
+                }
+            }
+            $s = trim((string) $val);
+            if ($s === '' || $s === '-' || $s === '0000-00-00') {
+                return null;
+            }
+            if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $s, $m)) {
+                return checkdate((int) $m[2], (int) $m[3], (int) $m[1]) ? $s : null;
+            }
+            if (preg_match('/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/', $s, $m)) {
+                $d = (int) $m[1];
+                $mo = (int) $m[2];
+                $y = (int) $m[3];
+                return checkdate($mo, $d, $y) ? sprintf('%04d-%02d-%02d', $y, $mo, $d) : null;
             }
             $ts = strtotime($s);
             return $ts !== false ? date('Y-m-d', $ts) : null;
         };
 
+        $tahunMasukRaw = trim((string) ($input['tahun_masuk'] ?? ''));
+        $tahunMasuk = null;
+        if (preg_match('/^\d{4}$/', $tahunMasukRaw)) {
+            $ym = (int) $tahunMasukRaw;
+            if ($ym >= 2000 && $ym <= 2099) {
+                $tahunMasuk = (string) $ym;
+            }
+        }
+
         return [
-            'nis'            => $nullable($input['nis'] ?? null),
-            'nisn'           => $nullable($input['nisn'] ?? null),
-            'nik'            => $nullable($input['nik'] ?? null),
-            'nama'           => $nama,
+            'nis'            => $nullable($input['nis'] ?? null, 30),
+            'nisn'           => $nullable($input['nisn'] ?? null, 30),
+            'nik'            => $nullable($input['nik'] ?? null, 30),
+            'nama'           => function_exists('mb_substr') ? mb_substr($nama, 0, 150, 'UTF-8') : substr($nama, 0, 150),
             'jk'             => $jk,
-            'tempat_lahir'   => $nullable($input['tempat_lahir'] ?? null),
+            'tempat_lahir'   => $nullable($input['tempat_lahir'] ?? null, 100),
             'tanggal_lahir'  => $dateOrNull($input['tanggal_lahir'] ?? null),
-            'agama'          => $nullable($input['agama'] ?? null),
+            'agama'          => $nullable($input['agama'] ?? null, 30),
             'alamat'         => $nullable($input['alamat'] ?? null),
-            'ayah'           => $nullable($input['ayah'] ?? null),
-            'ibu'            => $nullable($input['ibu'] ?? null),
-            'pekerjaan_ortu' => $nullable($input['pekerjaan_ortu'] ?? null),
-            'telp_ortu'      => $nullable($input['telp_ortu'] ?? null),
-            'goldar'         => $nullable($input['goldar'] ?? null),
-            'fisik'          => $nullable($input['fisik'] ?? null),
-            'asal_tk'        => $nullable($input['asal_tk'] ?? null),
+            'ayah'           => $nullable($input['ayah'] ?? null, 100),
+            'ibu'            => $nullable($input['ibu'] ?? null, 100),
+            'pekerjaan_ortu' => $nullable($input['pekerjaan_ortu'] ?? null, 100),
+            'telp_ortu'      => $nullable($input['telp_ortu'] ?? null, 30),
+            'goldar'         => $nullable($input['goldar'] ?? null, 5),
+            'fisik'          => $nullable($input['fisik'] ?? null, 60),
+            'asal_tk'        => $nullable($input['asal_tk'] ?? null, 100),
             'tgl_masuk'      => $dateOrNull($input['tgl_masuk'] ?? null),
-            'tahun_masuk'    => $nullable($input['tahun_masuk'] ?? null),
-            'kelas'          => $nullable($input['kelas'] ?? null),
+            'tahun_masuk'    => $tahunMasuk,
+            'kelas'          => $nullable($input['kelas'] ?? null, 20),
             'status'         => $status,
         ];
     }
