@@ -475,7 +475,14 @@ class SiswaController
         $actor = Auth::requireRole(['operator']);
         $body = Response::getJsonBody();
         $rows = $body['rows'] ?? [];
-        $mode = ($body['mode'] ?? 'skip_duplicate') === 'update_duplicate' ? 'update_duplicate' : 'skip_duplicate';
+
+        $rawMode = $body['mode'] ?? $body['duplicate_mode'] ?? $body['dupMode'] ?? null;
+        $overwriteFlag = $body['overwrite'] ?? $body['overwrite_existing'] ?? null;
+        $isUpdateDuplicate = in_array($rawMode, ['update_duplicate', 'update', 'overwrite'], true)
+            || $overwriteFlag === true
+            || $overwriteFlag === 'true'
+            || $overwriteFlag === 1;
+        $mode = $isUpdateDuplicate ? 'update_duplicate' : 'skip_duplicate';
 
         if (!is_array($rows) || count($rows) === 0) {
             Response::error('Tidak ada data baris untuk diimpor.', 422);
@@ -491,7 +498,7 @@ class SiswaController
         $errors = [];
 
         // Cek NISN tanpa filter deleted_at IS NULL agar data di Arsip Sampah tidak memicu duplicate key error
-        $findByNisn = $pdo->prepare('SELECT id, deleted_at FROM siswa WHERE nisn = :nisn LIMIT 1');
+        $findByNisn = $pdo->prepare('SELECT id, deleted_at, tahun_masuk FROM siswa WHERE nisn = :nisn LIMIT 1');
         $insertStmt = $pdo->prepare("
             INSERT INTO siswa (
                 nis, nisn, nik, nama, jk, tempat_lahir, tanggal_lahir, agama, alamat,
@@ -505,7 +512,7 @@ class SiswaController
         ");
         $updateStmt = $pdo->prepare("
             UPDATE siswa SET
-                nis = COALESCE(:nis, nis),
+                nis = COALESCE(NULLIF(:nis, ''), nis),
                 nik = COALESCE(:nik, nik),
                 nama = :nama,
                 jk = :jk,
@@ -521,8 +528,8 @@ class SiswaController
                 fisik = COALESCE(:fisik, fisik),
                 asal_tk = COALESCE(:asal_tk, asal_tk),
                 tgl_masuk = COALESCE(:tgl_masuk, tgl_masuk),
-                tahun_masuk = COALESCE(:tahun_masuk, tahun_masuk),
-                kelas = COALESCE(:kelas, kelas),
+                tahun_masuk = :tahun_masuk,
+                kelas = COALESCE(NULLIF(:kelas, '-'), kelas),
                 status = :status,
                 deleted_at = NULL,
                 updated_at = NOW()
@@ -546,11 +553,15 @@ class SiswaController
                         continue;
                     }
 
+                    // Pastikan kolom NOT NULL lainnya tidak pernah null
+                    $clean['nis'] = $clean['nis'] ?? '';
+                    $clean['kelas'] = $clean['kelas'] ?? '-';
+
                     // Jika NISN kosong, buat ID sementara yang konsisten agar tidak melanggar UNIQUE key
                     if ($clean['nisn'] === null || $clean['nisn'] === '') {
                         if ($clean['nik'] !== null && $clean['nik'] !== '') {
                             $clean['nisn'] = 'NIK-' . substr($clean['nik'], 0, 26);
-                        } elseif ($clean['nis'] !== null && $clean['nis'] !== '') {
+                        } elseif ($clean['nis'] !== '') {
                             $clean['nisn'] = 'NIS-' . substr($clean['nis'], 0, 26);
                         } else {
                             $seed = $clean['nama'] . '|' . ($clean['tanggal_lahir'] ?? '') . '|' . $rowNum;
@@ -568,10 +579,21 @@ class SiswaController
                         }
                         $updateParams = $clean;
                         unset($updateParams['nisn']);
+                        $updateParams['tahun_masuk'] = self::resolveTahunMasuk(
+                            $rawRow['tahun_masuk'] ?? null,
+                            $clean['tgl_masuk'],
+                            $clean['kelas'],
+                            isset($found['tahun_masuk']) ? (string) $found['tahun_masuk'] : null
+                        );
                         $updateParams['id'] = (int) $found['id'];
                         $updateStmt->execute($updateParams);
                         $updated++;
                     } else {
+                        $clean['tahun_masuk'] = self::resolveTahunMasuk(
+                            $rawRow['tahun_masuk'] ?? null,
+                            $clean['tgl_masuk'],
+                            $clean['kelas']
+                        );
                         $insertStmt->execute($clean);
                         $inserted++;
                     }
@@ -677,14 +699,9 @@ class SiswaController
             return $ts !== false ? date('Y-m-d', $ts) : null;
         };
 
-        $tahunMasukRaw = trim((string) ($input['tahun_masuk'] ?? ''));
-        $tahunMasuk = null;
-        if (preg_match('/^\d{4}$/', $tahunMasukRaw)) {
-            $ym = (int) $tahunMasukRaw;
-            if ($ym >= 2000 && $ym <= 2099) {
-                $tahunMasuk = (string) $ym;
-            }
-        }
+        $tglMasuk = $dateOrNull($input['tgl_masuk'] ?? null);
+        $kelas = $nullable($input['kelas'] ?? null, 20);
+        $tahunMasuk = self::resolveTahunMasuk($input['tahun_masuk'] ?? null, $tglMasuk, $kelas);
 
         return [
             'nis'            => $nullable($input['nis'] ?? null, 30),
@@ -703,11 +720,51 @@ class SiswaController
             'goldar'         => $nullable($input['goldar'] ?? null, 5),
             'fisik'          => $nullable($input['fisik'] ?? null, 60),
             'asal_tk'        => $nullable($input['asal_tk'] ?? null, 100),
-            'tgl_masuk'      => $dateOrNull($input['tgl_masuk'] ?? null),
+            'tgl_masuk'      => $tglMasuk,
             'tahun_masuk'    => $tahunMasuk,
-            'kelas'          => $nullable($input['kelas'] ?? null, 20),
+            'kelas'          => $kelas,
             'status'         => $status,
         ];
+    }
+
+    private static function resolveTahunMasuk(
+        mixed $rawTahunMasuk,
+        ?string $tglMasuk,
+        ?string $kelas,
+        ?string $existingTahunMasuk = null
+    ): int {
+        $raw = trim((string) ($rawTahunMasuk ?? ''));
+        if (preg_match('/^\d{4}$/', $raw)) {
+            $ym = (int) $raw;
+            if ($ym >= 2000 && $ym <= 2099) {
+                return $ym;
+            }
+        }
+
+        if ($existingTahunMasuk !== null) {
+            $ex = trim($existingTahunMasuk);
+            if (preg_match('/^\d{4}$/', $ex)) {
+                $ym = (int) $ex;
+                if ($ym >= 2000 && $ym <= 2099) {
+                    return $ym;
+                }
+            }
+        }
+
+        if ($tglMasuk !== null && preg_match('/^(\d{4})-\d{2}-\d{2}$/', $tglMasuk, $m)) {
+            $ym = (int) $m[1];
+            if ($ym >= 2000 && $ym <= 2099) {
+                return $ym;
+            }
+        }
+
+        $tahunAjaranAktif = ((int) date('n') >= 7) ? (int) date('Y') : (int) date('Y') - 1;
+        if ($kelas !== null && preg_match('/([1-6])/', $kelas, $km)) {
+            $tingkat = (int) $km[1];
+            return $tahunAjaranAktif - ($tingkat - 1);
+        }
+
+        return $tahunAjaranAktif;
     }
 
     private static function assertUniqueIdentifiers(PDO $pdo, ?string $nis, ?string $nisn, ?int $excludeId): void
