@@ -39,6 +39,7 @@ export interface Siswa {
   updated_at: string;
   created_at: string;
   jumlah_semester?: number;
+  is_empty_slot?: boolean;
 }
 
 export interface Mapel {

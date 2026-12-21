@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -14,11 +15,16 @@ interface ModalProps {
 export function Modal({ open, onClose, title, description, size = 'md', children }: ModalProps) {
   useEffect(() => {
     if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -30,8 +36,8 @@ export function Modal({ open, onClose, title, description, size = 'md', children
     xl: 'max-w-4xl',
   };
 
-  return (
-    <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+  return createPortal(
+    <div className="no-print fixed inset-0 z-[90] flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-slate-950/50 backdrop-blur-sm transition-opacity"
         onClick={onClose}
@@ -59,6 +65,7 @@ export function Modal({ open, onClose, title, description, size = 'md', children
         </div>
         <div className="overflow-y-auto p-6">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

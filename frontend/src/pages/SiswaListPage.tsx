@@ -45,13 +45,15 @@ export function SiswaListPage() {
   const [status, setStatus] = useState('');
   const [hasNis, setHasNis] = useState('');
   const [hasNilai, setHasNilai] = useState('');
-  const [sortBy, setSortBy] = useState('nama');
+  const [fillNis, setFillNis] = useState(true);
+  const [sortBy, setSortBy] = useState('nis');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
   const [editingSiswa, setEditingSiswa] = useState<Siswa | null>(null);
+  const [prefillNis, setPrefillNis] = useState<string | undefined>(undefined);
   const [detailSiswa, setDetailSiswa] = useState<Siswa | null>(null);
 
   // Debounce search
@@ -79,6 +81,7 @@ export function SiswaListPage() {
         sort_by: sortBy,
         sort_dir: sortDir,
         deleted: tab === 'trash' ? '1' : '0',
+        fill_nis: fillNis && tab === 'active' ? '1' : '0',
       });
       if (search) qs.set('search', search);
       if (tahunMasuk) qs.set('tahun_masuk', tahunMasuk);
@@ -95,7 +98,7 @@ export function SiswaListPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, sortBy, sortDir, tab, search, tahunMasuk, jk, status, hasNis, hasNilai, toast]);
+  }, [page, sortBy, sortDir, tab, fillNis, search, tahunMasuk, jk, status, hasNis, hasNilai, toast]);
 
   useEffect(() => {
     fetchSiswa();
@@ -193,6 +196,7 @@ export function SiswaListPage() {
           <Button
             onClick={() => {
               setEditingSiswa(null);
+              setPrefillNis(undefined);
               setFormOpen(true);
             }}
           >
@@ -300,8 +304,23 @@ export function SiswaListPage() {
               <option value="0">Belum Ada Nilai</option>
             </Select>
           </div>
+          {tab === 'active' && (
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={fillNis}
+                onChange={(e) => {
+                  setFillNis(e.target.checked);
+                  if (e.target.checked) setSortBy('nis');
+                  setPage(1);
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
+              />
+              <span>Urutan NIS Lengkap (3000+)</span>
+            </label>
+          )}
           <span className="ml-auto text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total: <strong>{meta.total}</strong> siswa
+            Total: <strong>{meta.total}</strong> baris
           </span>
         </div>
       </Card>
@@ -314,7 +333,12 @@ export function SiswaListPage() {
               <tr>
                 <th className="px-4 py-3.5">
                   <button type="button" onClick={() => toggleSort('nis')} className="inline-flex items-center gap-1 hover:text-brand-600">
-                    NIS / NISN <ArrowUpDown className="h-3 w-3" />
+                    NIS <ArrowUpDown className="h-3 w-3" />
+                  </button>
+                </th>
+                <th className="px-4 py-3.5">
+                  <button type="button" onClick={() => toggleSort('nisn')} className="inline-flex items-center gap-1 hover:text-brand-600">
+                    NISN <ArrowUpDown className="h-3 w-3" />
                   </button>
                 </th>
                 <th className="px-4 py-3.5">
@@ -342,14 +366,14 @@ export function SiswaListPage() {
               {loading ? (
                 Array.from({ length: 6 }).map((_, idx) => (
                   <tr key={idx}>
-                    <td colSpan={8} className="px-4 py-3">
+                    <td colSpan={9} className="px-4 py-3">
                       <Skeleton className="h-9 w-full" />
                     </td>
                   </tr>
                 ))
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-500">
+                  <td colSpan={9} className="px-4 py-12 text-center text-sm text-slate-500">
                     {tab === 'trash'
                       ? 'Arsip Sampah kosong.'
                       : 'Tidak ada data siswa yang sesuai dengan filter.'}
@@ -357,95 +381,151 @@ export function SiswaListPage() {
                 </tr>
               ) : (
                 items.map((s) => (
-                  <tr key={s.id} className="transition-colors hover:bg-brand-50/40 dark:hover:bg-brand-950/20">
-                    <td className="whitespace-nowrap px-4 py-3">
-                      <p className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
-                        {s.nis || <span className="text-slate-400">Belum ada NIS</span>}
-                      </p>
-                      <p className="font-mono text-[11px] text-slate-500">{s.nisn || '-'}</p>
+                  <tr
+                    key={s.is_empty_slot ? `empty-${s.nis}` : s.id}
+                    className={
+                      s.is_empty_slot
+                        ? 'bg-slate-50/50 transition-colors hover:bg-amber-50/40 dark:bg-slate-900/40 dark:hover:bg-amber-950/20'
+                        : 'transition-colors hover:bg-brand-50/40 dark:hover:bg-brand-950/20'
+                    }
+                  >
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                      {s.nis ? (
+                        s.is_empty_slot ? (
+                          <span className="rounded bg-amber-50 px-2 py-0.5 text-amber-700 ring-1 ring-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:ring-amber-800/60">
+                            {s.nis}
+                          </span>
+                        ) : (
+                          s.nis
+                        )
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300">
+                      {s.nisn || '-'}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                          {s.foto_url ? (
-                            <img src={s.foto_url} alt={s.nama} className="h-full w-full object-cover" />
-                          ) : (
-                            <UserIcon className="h-4 w-4 text-slate-400" />
-                          )}
+                      {s.is_empty_slot ? (
+                        <span className="text-xs italic text-slate-400">
+                          Slot NIS kosong — Klik ikon pensil untuk mengisi data siswa
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                            {s.foto_url ? (
+                              <img src={s.foto_url} alt={s.nama} className="h-full w-full object-cover" />
+                            ) : (
+                              <UserIcon className="h-4 w-4 text-slate-400" />
+                            )}
+                          </div>
+                          <div>
+                            <p className="font-semibold text-slate-900 dark:text-white">{s.nama}</p>
+                            <p className="text-xs text-slate-500">
+                              Ortu: {s.ayah || s.ibu || '-'}
+                            </p>
+                          </div>
                         </div>
-                        <div>
-                          <p className="font-semibold text-slate-900 dark:text-white">{s.nama}</p>
-                          <p className="text-xs text-slate-500">
-                            Ortu: {s.ayah || s.ibu || '-'}
-                          </p>
-                        </div>
-                      </div>
+                      )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 font-medium">{s.jk}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{s.tahun_masuk || '-'}</td>
-                    <td className="whitespace-nowrap px-4 py-3">{s.kelas || '-'}</td>
-                    <td className="whitespace-nowrap px-4 py-3">
-                      <Badge
-                        variant={
-                          s.status === 'Aktif'
-                            ? 'success'
-                            : s.status === 'Lulus'
-                              ? 'info'
-                              : 'warning'
-                        }
-                      >
-                        {s.status}
-                      </Badge>
+                    <td className="whitespace-nowrap px-4 py-3 font-medium">
+                      {s.is_empty_slot ? '-' : s.jk}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
-                      <Badge variant={(s.jumlah_semester || 0) > 0 ? 'purple' : 'default'}>
-                        {s.jumlah_semester || 0}/12 Smt
-                      </Badge>
+                      {s.is_empty_slot ? '-' : s.tahun_masuk || '-'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      {s.is_empty_slot ? '-' : s.kelas || '-'}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      {s.is_empty_slot ? (
+                        <Badge variant="warning">Kosong</Badge>
+                      ) : (
+                        <Badge
+                          variant={
+                            s.status === 'Aktif'
+                              ? 'success'
+                              : s.status === 'Lulus'
+                                ? 'info'
+                                : 'warning'
+                          }
+                        >
+                          {s.status}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-3">
+                      {s.is_empty_slot ? (
+                        '-'
+                      ) : (
+                        <Badge variant={(s.jumlah_semester || 0) > 0 ? 'purple' : 'default'}>
+                          {s.jumlah_semester || 0}/12 Smt
+                        </Badge>
+                      )}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
                         {tab === 'active' ? (
-                          <>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              title="Lihat Detail"
-                              onClick={() => setDetailSiswa(s)}
-                            >
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                            <Link
-                              to={`/cetak?siswa_id=${s.id}`}
-                              title="Cetak Lembar Induk"
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-brand-600 dark:text-slate-300 dark:hover:bg-slate-800"
-                            >
-                              <Printer className="h-4 w-4" />
-                            </Link>
-                            {isOperator && (
-                              <>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  title="Edit Biodata"
-                                  onClick={() => {
-                                    setEditingSiswa(s);
-                                    setFormOpen(true);
-                                  }}
-                                >
-                                  <Edit className="h-4 w-4" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  title="Pindahkan ke Arsip Sampah"
-                                  onClick={() => handleSoftDelete(s)}
-                                  className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/40"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </>
-                            )}
-                          </>
+                          s.is_empty_slot ? (
+                            isOperator && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                title={`Isi data siswa untuk NIS ${s.nis}`}
+                                onClick={() => {
+                                  setEditingSiswa(null);
+                                  setPrefillNis(s.nis || undefined);
+                                  setFormOpen(true);
+                                }}
+                                className="text-brand-600 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-950/40"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                            )
+                          ) : (
+                            <>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                title="Lihat Detail"
+                                onClick={() => setDetailSiswa(s)}
+                              >
+                                <Eye className="h-4 w-4" />
+                              </Button>
+                              <Link
+                                to={`/cetak?siswa_id=${s.id}`}
+                                title="Cetak Lembar Induk"
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-brand-600 dark:text-slate-300 dark:hover:bg-slate-800"
+                              >
+                                <Printer className="h-4 w-4" />
+                              </Link>
+                              {isOperator && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    title="Edit Biodata"
+                                    onClick={() => {
+                                      setEditingSiswa(s);
+                                      setPrefillNis(undefined);
+                                      setFormOpen(true);
+                                    }}
+                                  >
+                                    <Edit className="h-4 w-4" />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    title="Pindahkan ke Arsip Sampah"
+                                    onClick={() => handleSoftDelete(s)}
+                                    className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/40"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                </>
+                              )}
+                            </>
+                          )
                         ) : (
                           isOperator && (
                             <>
@@ -509,6 +589,7 @@ export function SiswaListPage() {
         open={formOpen}
         onClose={() => setFormOpen(false)}
         siswa={editingSiswa}
+        initialNis={prefillNis}
         onSaved={fetchSiswa}
       />
 

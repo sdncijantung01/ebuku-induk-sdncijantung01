@@ -12,6 +12,7 @@ interface SiswaFormModalProps {
   open: boolean;
   onClose: () => void;
   siswa: Siswa | null;
+  initialNis?: string;
   onSaved: () => void;
 }
 
@@ -38,7 +39,7 @@ const INITIAL_FORM = {
   status: 'Aktif' as StatusSiswa,
 };
 
-export function SiswaFormModal({ open, onClose, siswa, onSaved }: SiswaFormModalProps) {
+export function SiswaFormModal({ open, onClose, siswa, initialNis, onSaved }: SiswaFormModalProps) {
   const { toast } = useToast();
   const [form, setForm] = useState(INITIAL_FORM);
   const [saving, setSaving] = useState(false);
@@ -73,11 +74,14 @@ export function SiswaFormModal({ open, onClose, siswa, onSaved }: SiswaFormModal
       });
       setPhotoPreview(siswa.foto_url || null);
     } else {
-      setForm(INITIAL_FORM);
+      setForm({
+        ...INITIAL_FORM,
+        nis: initialNis || '',
+      });
       setPhotoPreview(null);
     }
     setPhotoFile(null);
-  }, [open, siswa]);
+  }, [open, siswa, initialNis]);
 
   const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -133,7 +137,13 @@ export function SiswaFormModal({ open, onClose, siswa, onSaved }: SiswaFormModal
     <Modal
       open={open}
       onClose={onClose}
-      title={siswa ? `Edit Biodata: ${siswa.nama}` : 'Tambah Siswa Baru'}
+      title={
+        siswa
+          ? `Edit Biodata: ${siswa.nama}`
+          : initialNis
+            ? `Isi Data Siswa (NIS ${initialNis})`
+            : 'Tambah Siswa Baru'
+      }
       description="Lengkapi biodata buku induk siswa. Pasfoto otomatis dikompres ke WebP (<150 KB)."
       size="xl"
     >

@@ -33,10 +33,10 @@ class SiswaController
         $cohortSql = "
             SELECT
                 COALESCE(NULLIF(TRIM(s.tahun_masuk), ''), 'Tidak Diketahui') AS tahun_masuk,
-                COUNT(s.id) AS total_siswa,
-                COUNT(CASE WHEN s.status = 'Aktif' THEN 1 END) AS aktif,
-                COUNT(CASE WHEN s.jk = 'L' THEN 1 END) AS laki,
-                COUNT(CASE WHEN s.jk = 'P' THEN 1 END) AS perempuan,
+                COUNT(DISTINCT s.id) AS total_siswa,
+                COUNT(DISTINCT CASE WHEN s.status = 'Aktif' THEN s.id END) AS aktif,
+                COUNT(DISTINCT CASE WHEN s.jk = 'L' THEN s.id END) AS laki,
+                COUNT(DISTINCT CASE WHEN s.jk = 'P' THEN s.id END) AS perempuan,
                 COUNT(DISTINCT ns.siswa_id) AS siswa_punya_nilai,
                 COUNT(DISTINCT CASE WHEN s.nis IS NOT NULL AND TRIM(s.nis) != '' THEN s.id END) AS siswa_punya_nis
             FROM siswa s
@@ -103,6 +103,7 @@ class SiswaController
         $hasNis = trim((string) ($_GET['has_nis'] ?? ''));
         $hasNilai = trim((string) ($_GET['has_nilai'] ?? ''));
         $deleted = ($_GET['deleted'] ?? '0') === '1';
+        $fillNis = ($_GET['fill_nis'] ?? '0') === '1';
 
         if ($deleted && $user['role'] !== 'operator') {
             Response::error('Hanya Operator yang dapat mengakses Arsip Sampah.', 403);
@@ -114,6 +115,20 @@ class SiswaController
 
         $sortBy = (string) ($_GET['sort_by'] ?? 'nama');
         $sortDir = strtolower((string) ($_GET['sort_dir'] ?? 'asc')) === 'desc' ? 'DESC' : 'ASC';
+
+        // Mode Urutan NIS Lengkap (mulai dari 3000 ke atas tanpa nomor yang terlewat)
+        if (
+            $fillNis &&
+            !$deleted &&
+            $search === '' &&
+            $tahunMasuk === '' &&
+            $jk === '' &&
+            $status === '' &&
+            $hasNis === '' &&
+            $hasNilai === ''
+        ) {
+            self::respondWithNisSequence($pdo, $page, $perPage, $offset, $sortDir);
+        }
 
         $where = [];
         $params = [];
@@ -196,6 +211,19 @@ class SiswaController
         foreach ($rows as &$row) {
             $row['id'] = (int) $row['id'];
             $row['jumlah_semester'] = (int) $row['jumlah_semester'];
+            $row['is_empty_slot'] = false;
+        }
+
+        // Jika mencari nomor NIS >= 3000 dalam mode fill_nis dan belum ada di DB, tampilkan slot kosongnya
+        if (
+            $fillNis &&
+            !$deleted &&
+            count($rows) === 0 &&
+            preg_match('/^\d{4,6}$/', $search) &&
+            (int) $search >= 3000
+        ) {
+            $rows = [self::buildEmptyNisSlot((int) $search)];
+            $total = 1;
         }
 
         Response::success([
@@ -207,6 +235,106 @@ class SiswaController
                 'total_pages' => max(1, (int) ceil($total / $perPage)),
             ],
         ]);
+    }
+
+    private static function respondWithNisSequence(
+        PDO $pdo,
+        int $page,
+        int $perPage,
+        int $offset,
+        string $sortDir
+    ): never {
+        $minNis = 3000;
+        $maxStmt = $pdo->query(
+            "SELECT MAX(CAST(TRIM(nis) AS UNSIGNED))
+             FROM siswa
+             WHERE deleted_at IS NULL
+               AND TRIM(nis) REGEXP '^[0-9]+$'
+               AND CAST(TRIM(nis) AS UNSIGNED) >= 3000"
+        );
+        $maxFound = (int) $maxStmt->fetchColumn();
+        $maxNis = max($minNis, $maxFound);
+        $total = ($maxNis - $minNis) + 1;
+
+        $nisRange = [];
+        if ($sortDir === 'DESC') {
+            $start = $maxNis - $offset;
+            if ($start >= $minNis) {
+                $end = max($minNis, $start - $perPage + 1);
+                $nisRange = range($start, $end, -1);
+            }
+        } else {
+            $start = $minNis + $offset;
+            if ($start <= $maxNis) {
+                $end = min($maxNis, $start + $perPage - 1);
+                $nisRange = range($start, $end);
+            }
+        }
+
+        $byNis = [];
+        if (count($nisRange) > 0) {
+            $placeholders = implode(',', array_fill(0, count($nisRange), '?'));
+            $stmt = $pdo->prepare(
+                "SELECT s.*,
+                        (SELECT COUNT(*) FROM nilai_semester ns WHERE ns.siswa_id = s.id) AS jumlah_semester
+                 FROM siswa s
+                 WHERE s.deleted_at IS NULL AND TRIM(s.nis) IN ({$placeholders})"
+            );
+            $stmt->execute(array_map('strval', $nisRange));
+            foreach ($stmt->fetchAll() as $row) {
+                $row['id'] = (int) $row['id'];
+                $row['jumlah_semester'] = (int) $row['jumlah_semester'];
+                $row['is_empty_slot'] = false;
+                $byNis[trim((string) $row['nis'])] = $row;
+            }
+        }
+
+        $items = [];
+        foreach ($nisRange as $num) {
+            $key = (string) $num;
+            $items[] = $byNis[$key] ?? self::buildEmptyNisSlot($num);
+        }
+
+        Response::success([
+            'items' => $items,
+            'meta'  => [
+                'total'       => $total,
+                'page'        => $page,
+                'per_page'    => $perPage,
+                'total_pages' => max(1, (int) ceil($total / $perPage)),
+            ],
+        ]);
+    }
+
+    private static function buildEmptyNisSlot(int $nisNum): array
+    {
+        return [
+            'id'              => null,
+            'is_empty_slot'   => true,
+            'nis'             => (string) $nisNum,
+            'nisn'            => null,
+            'nik'             => null,
+            'nama'            => '',
+            'jk'              => 'L',
+            'tempat_lahir'    => null,
+            'tanggal_lahir'   => null,
+            'agama'           => null,
+            'alamat'          => null,
+            'ayah'            => null,
+            'ibu'             => null,
+            'pekerjaan_ortu'  => null,
+            'telp_ortu'       => null,
+            'goldar'          => null,
+            'fisik'           => null,
+            'asal_tk'         => null,
+            'tgl_masuk'       => null,
+            'tahun_masuk'     => null,
+            'kelas'           => null,
+            'status'          => 'Aktif',
+            'foto_url'        => null,
+            'deleted_at'      => null,
+            'jumlah_semester' => 0,
+        ];
     }
 
     public static function show(PDO $pdo, int $id): void
