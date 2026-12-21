@@ -700,7 +700,8 @@ class SiswaController
         };
 
         $tglMasuk = $dateOrNull($input['tgl_masuk'] ?? null);
-        $kelas = $nullable($input['kelas'] ?? null, 20);
+        $kelasRaw = $nullable($input['kelas'] ?? null, 20);
+        $kelas = self::normalizeKelas($kelasRaw);
         $tahunMasuk = self::resolveTahunMasuk($input['tahun_masuk'] ?? null, $tglMasuk, $kelas);
 
         return [
@@ -765,6 +766,40 @@ class SiswaController
         }
 
         return $tahunAjaranAktif;
+    }
+
+    private static function normalizeKelas(?string $val): ?string
+    {
+        if ($val === null) {
+            return null;
+        }
+        $s = trim($val);
+        if ($s === '' || $s === '-') {
+            return null;
+        }
+
+        $s = trim((string) preg_replace('/^(kelas|rombel)\s+/i', '', $s));
+
+        $romanMap = [
+            'VI'  => '6',
+            'V'   => '5',
+            'IV'  => '4',
+            'III' => '3',
+            'II'  => '2',
+            'I'   => '1',
+        ];
+        if (preg_match('/^(VI|IV|III|II|I|V)[\s\-]*([A-Za-z])$/i', $s, $rm)) {
+            $num = $romanMap[strtoupper($rm[1])] ?? null;
+            if ($num !== null) {
+                return $num . ' ' . strtoupper($rm[2]);
+            }
+        }
+
+        if (preg_match('/^(\d{1,2})[\s\-]*([A-Za-z])$/', $s, $m)) {
+            return $m[1] . ' ' . strtoupper($m[2]);
+        }
+
+        return function_exists('mb_substr') ? mb_substr($s, 0, 20, 'UTF-8') : substr($s, 0, 20);
     }
 
     private static function assertUniqueIdentifiers(PDO $pdo, ?string $nis, ?string $nisn, ?int $excludeId): void

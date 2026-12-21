@@ -63,10 +63,34 @@ function parseExcelDate(val: unknown): string {
 }
 
 function normalizeKelas(val: unknown): string {
-  const s = String(val ?? '').trim();
-  if (!s) return '';
-  const m = /^(\d)\s*([A-Za-z])$/.exec(s);
-  return m ? `${m[1]} ${m[2].toUpperCase()}` : s;
+  let s = String(val ?? '').trim();
+  if (!s || s === '-') return '';
+
+  // Hapus awalan "Kelas" atau "Rombel" jika ada
+  s = s.replace(/^(kelas|rombel)\s+/i, '').trim();
+
+  // Konversi angka romawi tingkat SD (VI -> 6, V -> 5, IV -> 4, III -> 3, II -> 2, I -> 1)
+  const romanMap: Record<string, string> = {
+    VI: '6',
+    V: '5',
+    IV: '4',
+    III: '3',
+    II: '2',
+    I: '1',
+  };
+  const romanMatch = /^(VI|IV|III|II|I|V)[\s\-]*([A-Za-z])$/i.exec(s);
+  if (romanMatch) {
+    const num = romanMap[romanMatch[1].toUpperCase()];
+    if (num) return `${num} ${romanMatch[2].toUpperCase()}`;
+  }
+
+  // Format angka + huruf (mis. "6A", "6-A", "6  A" -> "6 A")
+  const m = /^(\d{1,2})[\s\-]*([A-Za-z])$/.exec(s);
+  if (m) {
+    return `${m[1]} ${m[2].toUpperCase()}`;
+  }
+
+  return s;
 }
 
 function normalizeHeader(h: string): string {
@@ -187,7 +211,17 @@ export function ExcelPage() {
           asal_tk: String(get('asaltk', 'tk') || '').trim(),
           tgl_masuk: parseExcelDate(get('tglmasuk', 'tanggalmasuk')),
           tahun_masuk: String(get('tahunmasuk', 'angkatan') || '').trim(),
-          kelas: normalizeKelas(get('kelas', 'rombel')),
+          kelas: normalizeKelas(
+            get(
+              'kelas',
+              'rombel',
+              'kelassaatini',
+              'rombelsaatini',
+              'kelasrombel',
+              'tingkatrombel',
+              'namarombel'
+            )
+          ),
           status,
           isDuplicateDb,
           isDuplicateFile,
