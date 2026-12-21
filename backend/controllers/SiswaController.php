@@ -104,6 +104,7 @@ class SiswaController
         $hasNilai = trim((string) ($_GET['has_nilai'] ?? ''));
         $deleted = ($_GET['deleted'] ?? '0') === '1';
         $fillNis = ($_GET['fill_nis'] ?? '0') === '1';
+        $onlyEmptyNis = ($_GET['only_empty_nis'] ?? '0') === '1';
 
         if ($deleted && $user['role'] !== 'operator') {
             Response::error('Hanya Operator yang dapat mengakses Arsip Sampah.', 403);
@@ -127,7 +128,7 @@ class SiswaController
             $hasNis === '' &&
             $hasNilai === ''
         ) {
-            self::respondWithNisSequence($pdo, $page, $perPage, $offset, $sortDir);
+            self::respondWithNisSequence($pdo, $page, $perPage, $offset, $sortDir, $onlyEmptyNis);
         }
 
         $where = [];
@@ -242,7 +243,8 @@ class SiswaController
         int $page,
         int $perPage,
         int $offset,
-        string $sortDir
+        string $sortDir,
+        bool $onlyEmptyNis = false
     ): never {
         $minNis = 3000;
         $maxStmt = $pdo->query(
@@ -254,6 +256,46 @@ class SiswaController
         );
         $maxFound = (int) $maxStmt->fetchColumn();
         $maxNis = max($minNis, $maxFound);
+
+        if ($onlyEmptyNis) {
+            $existingNums = $pdo->query(
+                "SELECT DISTINCT CAST(TRIM(nis) AS UNSIGNED)
+                 FROM siswa
+                 WHERE deleted_at IS NULL
+                   AND TRIM(nis) REGEXP '^[0-9]+$'
+                   AND CAST(TRIM(nis) AS UNSIGNED) >= 3000"
+            )->fetchAll(PDO::FETCH_COLUMN);
+
+            $existingSet = [];
+            foreach ($existingNums as $n) {
+                $existingSet[(int) $n] = true;
+            }
+
+            $missing = [];
+            for ($n = $minNis; $n <= $maxNis; $n++) {
+                if (!isset($existingSet[$n])) {
+                    $missing[] = $n;
+                }
+            }
+            if ($sortDir === 'DESC') {
+                $missing = array_reverse($missing);
+            }
+
+            $total = count($missing);
+            $slice = array_slice($missing, $offset, $perPage);
+            $items = array_map(static fn(int $num) => self::buildEmptyNisSlot($num), $slice);
+
+            Response::success([
+                'items' => $items,
+                'meta'  => [
+                    'total'       => $total,
+                    'page'        => $page,
+                    'per_page'    => $perPage,
+                    'total_pages' => max(1, (int) ceil($total / $perPage)),
+                ],
+            ]);
+        }
+
         $total = ($maxNis - $minNis) + 1;
 
         $nisRange = [];

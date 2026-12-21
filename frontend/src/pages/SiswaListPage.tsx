@@ -46,6 +46,7 @@ export function SiswaListPage() {
   const [hasNis, setHasNis] = useState('');
   const [hasNilai, setHasNilai] = useState('');
   const [fillNis, setFillNis] = useState(true);
+  const [onlyEmptyNis, setOnlyEmptyNis] = useState(false);
   const [sortBy, setSortBy] = useState('nis');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
@@ -82,6 +83,7 @@ export function SiswaListPage() {
         sort_dir: sortDir,
         deleted: tab === 'trash' ? '1' : '0',
         fill_nis: fillNis && tab === 'active' ? '1' : '0',
+        only_empty_nis: fillNis && onlyEmptyNis && tab === 'active' ? '1' : '0',
       });
       if (search) qs.set('search', search);
       if (tahunMasuk) qs.set('tahun_masuk', tahunMasuk);
@@ -98,7 +100,7 @@ export function SiswaListPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, sortBy, sortDir, tab, fillNis, search, tahunMasuk, jk, status, hasNis, hasNilai, toast]);
+  }, [page, sortBy, sortDir, tab, fillNis, onlyEmptyNis, search, tahunMasuk, jk, status, hasNis, hasNilai, toast]);
 
   useEffect(() => {
     fetchSiswa();
@@ -305,19 +307,44 @@ export function SiswaListPage() {
             </Select>
           </div>
           {tab === 'active' && (
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
-              <input
-                type="checkbox"
-                checked={fillNis}
-                onChange={(e) => {
-                  setFillNis(e.target.checked);
-                  if (e.target.checked) setSortBy('nis');
-                  setPage(1);
-                }}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
-              />
-              <span>Urutan NIS Lengkap (3000+)</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={fillNis}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setFillNis(checked);
+                    if (checked) {
+                      setSortBy('nis');
+                    } else {
+                      setOnlyEmptyNis(false);
+                    }
+                    setPage(1);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-brand-600"
+                />
+                <span>Urutan NIS Lengkap (3000+)</span>
+              </label>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs font-medium text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-300">
+                <input
+                  type="checkbox"
+                  checked={onlyEmptyNis}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOnlyEmptyNis(checked);
+                    if (checked) {
+                      setFillNis(true);
+                      setSortBy('nis');
+                    }
+                    setPage(1);
+                  }}
+                  className="h-3.5 w-3.5 rounded border-amber-300 text-amber-600"
+                />
+                <span>Hanya Slot Kosong</span>
+              </label>
+            </div>
           )}
           <span className="ml-auto text-xs font-medium text-slate-500 dark:text-slate-400">
             Total: <strong>{meta.total}</strong> baris
