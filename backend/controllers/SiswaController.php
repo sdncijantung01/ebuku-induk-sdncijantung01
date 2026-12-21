@@ -512,7 +512,7 @@ class SiswaController
         ");
         $updateStmt = $pdo->prepare("
             UPDATE siswa SET
-                nis = COALESCE(NULLIF(:nis, ''), nis),
+                nis = COALESCE(:nis, nis),
                 nik = COALESCE(:nik, nik),
                 nama = :nama,
                 jk = :jk,
@@ -529,7 +529,7 @@ class SiswaController
                 asal_tk = COALESCE(:asal_tk, asal_tk),
                 tgl_masuk = COALESCE(:tgl_masuk, tgl_masuk),
                 tahun_masuk = :tahun_masuk,
-                kelas = COALESCE(NULLIF(:kelas, '-'), kelas),
+                kelas = COALESCE(:kelas, kelas),
                 status = :status,
                 deleted_at = NULL,
                 updated_at = NOW()
@@ -579,6 +579,13 @@ class SiswaController
                         }
                         $updateParams = $clean;
                         unset($updateParams['nisn']);
+                        // Gunakan null di PHP saat kosong agar COALESCE(:col, col) mempertahankan nilai lama tanpa NULLIF SQL
+                        if ($updateParams['nis'] === '') {
+                            $updateParams['nis'] = null;
+                        }
+                        if ($updateParams['kelas'] === '-') {
+                            $updateParams['kelas'] = null;
+                        }
                         $updateParams['tahun_masuk'] = self::resolveTahunMasuk(
                             $rawRow['tahun_masuk'] ?? null,
                             $clean['tgl_masuk'],
